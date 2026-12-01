@@ -378,6 +378,8 @@
       .print-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
       .print-pad-0 { padding: 0 !important; }
     }
+      .no-scrollbar { scrollbar-width: none; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
   </style>
 </head>
 <body data-theme="cerulean">
@@ -1151,6 +1153,73 @@ function renderEmptyChildPrompt() {
     </div>`;
 }
 
+// ===== Today carousel: page 1 = temperature + medicine + water, page 2 = Health & Notes =====
+const HEALTH_TILES = [
+  { id: 'note', label: 'Skin & Note', desc: 'Rash, spots, comment', color: '#D95B82', icon: 'note' },
+  { id: 'sleep', label: 'Sleep', desc: 'Duration & quality', color: '#6366F1', icon: 'sleep' },
+  { id: 'food', label: 'Food', desc: 'Appetite & meal', color: '#16A34A', icon: 'food' },
+  { id: 'diaper', label: 'Diaper', desc: 'Pee & stool', color: '#0D9488', icon: 'diaper' },
+  { id: 'breathing', label: 'Breathing', desc: 'Cough, wheeze, rate', color: '#0284C7', icon: 'breathing' },
+  { id: 'pulse', label: 'Pulse', desc: 'Heart rate (bpm)', color: '#E11D48', icon: 'pulse' }
+];
+function renderHealthTiles() {
+  return `
+    <div class="grid grid-cols-2 gap-2.5 mb-2.5">
+      ${HEALTH_TILES.map(t => `
+        <button onclick="openSheet('${t.id}')" class="soft-pill rounded-[24px] p-3.5 text-left cursor-pointer active:scale-[0.98] transition flex items-center gap-3 min-w-0">
+          <span class="w-10 h-10 rounded-2xl flex items-center justify-center text-white shrink-0" style="background: ${t.color};">${ICONS[t.icon]}</span>
+          <div class="min-w-0">
+            <div class="text-sm font-bold truncate" style="color: var(--ink);">${t.label.replace('&', '&amp;')}</div>
+            <div class="text-[11px] truncate" style="color: var(--muted);">${t.desc.replace('&', '&amp;')}</div>
+          </div>
+        </button>`).join('')}
+    </div>
+    <button onclick="openSheet('custom')" class="w-full soft-pill rounded-[24px] p-3.5 text-left cursor-pointer active:scale-[0.98] transition flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <span class="w-10 h-10 rounded-2xl flex items-center justify-center text-white shrink-0" style="background: var(--brand);">${ICONS.custom}</span>
+        <div class="min-w-0">
+          <div class="text-sm font-bold truncate" style="color: var(--ink);">Custom Parameter</div>
+          <div class="text-xs truncate" style="color: var(--muted);">Track any own metric (SpO2, pain, weight...)</div>
+        </div>
+      </div>
+      <span class="text-xs font-bold shrink-0" style="color: var(--brand);">→</span>
+    </button>`;
+}
+
+function todayCarouselScroll(el) {
+  const slides = el.querySelectorAll('[data-slide]');
+  if (!slides.length) return;
+  const step = slides[1] ? slides[1].offsetLeft - slides[0].offsetLeft : el.clientWidth;
+  const idx = Math.max(0, Math.min(slides.length - 1, Math.round(el.scrollLeft / step)));
+  state.todaySlide = idx;
+  document.querySelectorAll('#todayDots [data-dot]').forEach((dot, i) => {
+    dot.style.width = i === idx ? '18px' : '6px';
+    dot.style.background = i === idx ? 'var(--ink)' : 'var(--muted)';
+    dot.style.opacity = i === idx ? '1' : '0.35';
+  });
+  if (idx > 0 && !localStorage.getItem('nnSwipeHintSeen')) {
+    localStorage.setItem('nnSwipeHintSeen', '1');
+    const hint = document.getElementById('todaySwipeHint');
+    if (hint) hint.style.opacity = '0';
+  }
+}
+function todaySlideLeft(el, slide) {
+  return el.scrollLeft + slide.getBoundingClientRect().left - el.getBoundingClientRect().left - 16;
+}
+function todayCarouselGo(i) {
+  const el = document.getElementById('todayCarousel');
+  const slides = el ? el.querySelectorAll('[data-slide]') : [];
+  if (slides[i]) el.scrollTo({ left: todaySlideLeft(el, slides[i]), behavior: 'smooth' });
+}
+function restoreTodayCarousel() {
+  const el = document.getElementById('todayCarousel');
+  if (!el) return;
+  const slides = el.querySelectorAll('[data-slide]');
+  const i = state.todaySlide || 0;
+  if (slides[i]) el.scrollLeft = todaySlideLeft(el, slides[i]);
+  todayCarouselScroll(el);
+}
+
 function renderToday() {
   const c = child();
   if (!c) return renderEmptyChildPrompt();
@@ -1187,7 +1256,10 @@ function renderToday() {
         </div>
       </div>
 
-      <!-- FLOATING GLASS THERMOMETER CARD -->
+      <!-- SWIPEABLE PAGES: 1 = temperature, medicine, water · 2 = Health & Notes -->
+      <div>
+      <div id="todayCarousel" onscroll="todayCarouselScroll(this)" class="flex gap-2.5 -mx-4 px-4 pb-1 no-scrollbar" style="overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: 0 16px; -webkit-overflow-scrolling: touch;">
+      <div data-slide class="space-y-3" style="flex: 0 0 calc(100% - 26px); scroll-snap-align: start;">
       <div class="glass-card rounded-[34px] p-5 relative overflow-hidden">
         <div class="pointer-events-none absolute -top-12 -right-10 w-44 h-44 rounded-full opacity-20 blur-2xl" style="background: ${st.hex};"></div>
 
@@ -1222,49 +1294,50 @@ function renderToday() {
           </div>
         </div>
 
-        <button onclick="openSheet('temp')" class="relative z-10 w-full py-3.5 rounded-full text-sm font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition shadow-sm" style="background: var(--cta-bg); color: var(--cta-ink);">
-          ${ICONS.today}
-          <span>Take Temperature</span>
-        </button>
-      </div>
-
-      <!-- 2 TACTILE CARDS: Medicine & Water (Always Pure Aqua) -->
-      <div class="grid grid-cols-2 gap-3">
-        <button onclick="openSheet('med')" class="glass-card rounded-[28px] p-4 text-left cursor-pointer flex flex-col justify-between min-h-[120px]">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold" style="color: var(--muted);">Medicine</span>
-            <span class="w-8 h-8 rounded-2xl flex items-center justify-center" style="background: var(--med-soft); color: var(--med);">${ICONS.pill}</span>
-          </div>
-          <div class="mt-2">
-            <div class="text-base font-bold truncate" style="color: var(--ink);">${lastMed ? esc(lastMed.title) : 'Log med'}</div>
-            <div class="text-xs mt-0.5 tabular" style="color: var(--muted);">${lastMed ? `${esc(lastMed.dose ? lastMed.dose + ' · ' : '')}${esc(lastMed.time)}` : 'Tap to write'}</div>
-          </div>
-        </button>
-
-        <button onclick="openSheet('water')" class="glass-card rounded-[28px] p-4 text-left cursor-pointer relative overflow-hidden flex flex-col justify-between min-h-[120px]">
-          <div class="pointer-events-none absolute inset-x-0 bottom-0 transition-all duration-300" style="height: ${waterMl > 0 ? Math.max(18, waterWavePct) : 6}%; background: var(--water-fill); border-top: 1.5px solid rgba(14, 165, 233, 0.28);"></div>
-          <div class="relative z-10 flex items-center justify-between">
-            <span class="text-xs font-semibold" style="color: var(--muted);">Water</span>
-            <span class="w-8 h-8 rounded-2xl flex items-center justify-center" style="background: var(--water-soft); color: var(--water);">${ICONS.drop}</span>
-          </div>
-          <div class="relative z-10 mt-2">
-            <div class="text-base font-bold tabular" style="color: var(--ink);">${fmtMl(waterMl)}</div>
-            <div class="text-xs mt-0.5 tabular font-semibold" style="color: ${overWater ? 'var(--warn)' : 'var(--water)'};">${overWater ? `${waterPct}% · Over norm` : `${waterPct}% of ${fmtMl(targetMl)}`}</div>
-          </div>
-        </button>
-      </div>
-
-      <!-- CLEAN HEALTH & NOTES LAUNCHER (keeps Home uncluttered!) -->
-      <button onclick="openSheet('more')" class="w-full glass-card rounded-[26px] px-4 py-3.5 text-left cursor-pointer flex items-center justify-between gap-3">
-        <div class="flex items-center gap-3 min-w-0">
-          <span class="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style="background: var(--brand-soft); color: var(--brand);">${ICONS.note}</span>
-          <div class="min-w-0">
-            <div class="text-sm font-bold truncate" style="color: var(--ink);">Health &amp; Notes</div>
-            <div class="text-xs truncate mt-0.5" style="color: var(--muted);">${lastMore ? `${describeEntry(lastMore, false).title} · ${esc(lastMore.time)}` : 'Skin, sleep, food, diaper, breathing, pulse, custom'}</div>
-          </div>
+        <div class="relative z-10 flex items-center justify-center gap-3 text-xs font-semibold tabular" style="color: var(--muted);">
+          <button onclick="openSheet('med')" class="flex items-center gap-1.5 min-w-0 cursor-pointer">
+            <span class="w-4 h-4 shrink-0 [&>svg]:w-4 [&>svg]:h-4" style="color: var(--med);">${ICONS.pill}</span>
+            <span class="truncate">${lastMed ? `${esc(lastMed.title)} · ${lastMed.createdAtMs ? (m => m < 60 ? m + 'm ago' : Math.floor(m / 60) + 'h ago')(Math.round((Date.now() - lastMed.createdAtMs) / 60000)) : esc(lastMed.time)}` : 'No medicine yet'}</span>
+          </button>
+          <span class="opacity-40">·</span>
+          <button onclick="openSheet('water')" class="flex items-center gap-1.5 shrink-0 cursor-pointer">
+            <span class="w-4 h-4 [&>svg]:w-4 [&>svg]:h-4" style="color: var(--water);">${ICONS.drop}</span>
+            <span style="color: ${overWater ? 'var(--warn)' : 'var(--muted)'};">${fmtMl(waterMl)} / ${fmtMl(targetMl)}</span>
+          </button>
         </div>
-        <span class="px-3 py-1.5 rounded-full text-xs font-bold shrink-0" style="background: var(--soft); color: var(--brand);">+ Log</span>
-      </button>
+      </div>
+
+      <!-- ROUND QUICK ACTIONS (Revolut-style) -->
+      ${(() => {
+        const R = 25, C = 2 * Math.PI * R, pct = Math.min(1, waterMl / targetMl);
+        const btn = (onclick, label, color, inner) => `
+          <button onclick="${onclick}" class="flex flex-col items-center gap-1.5 cursor-pointer active:scale-95 transition">
+            <span class="relative w-14 h-14 rounded-full glass-card flex items-center justify-center" style="color: ${color};">${inner}</span>
+            <span class="text-xs font-semibold" style="color: var(--ink);">${label}</span>
+          </button>`;
+        const ring = `<svg class="absolute inset-0 w-14 h-14 -rotate-90" viewBox="0 0 56 56"><circle cx="28" cy="28" r="${R}" fill="none" stroke="var(--water-soft)" stroke-width="3"/><circle cx="28" cy="28" r="${R}" fill="none" stroke="${overWater ? 'var(--warn)' : 'var(--water)'}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${(C * pct).toFixed(1)} ${C.toFixed(1)}"/></svg>`;
+        return `<div class="grid grid-cols-4 pt-1">
+          ${btn("openSheet('temp')", "Temp", "var(--danger)", ICONS.today)}
+          ${btn("openSheet('med')", "Medicine", "var(--med)", ICONS.pill)}
+          ${btn("openSheet('water')", "Water", "var(--water)", ring + ICONS.drop)}
+          ${btn("todayCarouselGo(1)", "More", "var(--ink)", '<svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>')}
+        </div>`;
+      })()}
+      </div>
+      <div data-slide style="flex: 0 0 calc(100% - 26px); scroll-snap-align: start;">
+        <div class="glass-card rounded-[34px] p-4 h-full">
+          <h3 class="text-lg font-bold mb-3 px-1" style="color: var(--ink);">Health &amp; Notes</h3>
+          ${renderHealthTiles()}
+        </div>
+      </div>
+      </div>
+      <div class="flex items-center justify-between mt-3 px-1">
+        <div id="todaySwipeHint" class="text-[11px] font-semibold transition-opacity duration-500" style="color: var(--muted); opacity: ${localStorage.getItem("nnSwipeHintSeen") ? 0 : 1};">Swipe for Health &amp; Notes →</div>
+        <div id="todayDots" class="flex items-center gap-1.5">
+          ${[0, 1].map(i => `<button data-dot onclick="todayCarouselGo(${i})" aria-label="Page ${i + 1}" class="h-1.5 rounded-full cursor-pointer transition-all" style="width:${i === 0 ? 18 : 6}px; background:${i === 0 ? "var(--ink)" : "var(--muted)"}; opacity:${i === 0 ? 1 : 0.35};"></button>`).join("")}
+        </div>
+      </div>
+      </div>
 
       <!-- Today List -->
       <div class="glass-card rounded-[28px] overflow-hidden">
@@ -2250,39 +2323,12 @@ function renderSheet() {
       ${photoPickerHtml()}
       <button onclick="saveWater()" class="w-full py-4 rounded-full text-sm font-bold text-white cursor-pointer" style="background: #0EA5E9;">Add +${fmtMl(draft.ml)}</button>`;
   } else if (sheet === 'more') {
-    const tiles = [
-      { id: 'note', label: 'Skin & Note', desc: 'Rash, spots, comment', color: '#D95B82', icon: ICONS.note },
-      { id: 'sleep', label: 'Sleep', desc: 'Duration & quality', color: '#6366F1', icon: ICONS.sleep },
-      { id: 'food', label: 'Food', desc: 'Appetite & meal', color: '#16A34A', icon: ICONS.food },
-      { id: 'diaper', label: 'Diaper', desc: 'Pee & stool', color: '#0D9488', icon: ICONS.diaper },
-      { id: 'breathing', label: 'Breathing', desc: 'Cough, wheeze, rate', color: '#0284C7', icon: ICONS.breathing },
-      { id: 'pulse', label: 'Pulse', desc: 'Heart rate (bpm)', color: '#E11D48', icon: ICONS.pulse }
-    ];
     b.innerHTML = `
       <div class="flex items-center justify-between mb-4">
         <h3 class="text-lg font-bold">Health &amp; Notes</h3>
         <button onclick="closeSheet()" class="soft-pill px-3 py-1 rounded-full text-xs font-semibold cursor-pointer">Close</button>
       </div>
-      <div class="grid grid-cols-2 gap-2.5 mb-2.5">
-        ${tiles.map(t => `
-          <button onclick="openSheet('${t.id}')" class="soft-pill rounded-[24px] p-3.5 text-left cursor-pointer active:scale-[0.98] transition flex items-center gap-3">
-            <span class="w-10 h-10 rounded-2xl flex items-center justify-center text-white shrink-0" style="background: ${t.color};">${t.icon}</span>
-            <div class="min-w-0">
-              <div class="text-sm font-bold truncate" style="color: var(--ink);">${t.label}</div>
-              <div class="text-[11px] truncate" style="color: var(--muted);">${t.desc}</div>
-            </div>
-          </button>`).join('')}
-      </div>
-      <button onclick="openSheet('custom')" class="w-full soft-pill rounded-[24px] p-3.5 text-left cursor-pointer active:scale-[0.98] transition flex items-center justify-between gap-3">
-        <div class="flex items-center gap-3 min-w-0">
-          <span class="w-10 h-10 rounded-2xl flex items-center justify-center text-white shrink-0" style="background: var(--brand);">${ICONS.custom}</span>
-          <div class="min-w-0">
-            <div class="text-sm font-bold truncate" style="color: var(--ink);">Custom Parameter</div>
-            <div class="text-xs truncate" style="color: var(--muted);">Track any own metric (SpO2, pain, weight...)</div>
-          </div>
-        </div>
-        <span class="text-xs font-bold shrink-0" style="color: var(--brand);">→</span>
-      </button>`;
+      ${renderHealthTiles()}`;
   } else if (sheet === 'note') {
     b.innerHTML = `
       <div class="flex items-center justify-between mb-4">
@@ -3313,7 +3359,7 @@ function render() {
     scr.innerHTML = renderChildSetupScreen();
   } else {
     dock.style.display = 'block';
-    if (state.tab === 'today') scr.innerHTML = renderToday();
+    if (state.tab === 'today') { scr.innerHTML = renderToday(); restoreTodayCarousel(); }
     else if (state.tab === 'chart') scr.innerHTML = renderChart();
     else if (state.tab === 'family') scr.innerHTML = renderFamily();
     else if (state.tab === 'report') scr.innerHTML = renderReport();
