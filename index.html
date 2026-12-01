@@ -396,7 +396,7 @@
     <!-- Floating Frosted Pill Bottom Dock -->
     <div id="dockWrap" class="fixed bottom-4 left-1/2 -translate-x-1/2 w-[calc(100%-28px)] max-w-[412px] z-20" style="padding-bottom: env(safe-area-inset-bottom, 0px);">
       <nav class="rounded-full px-2 py-2 border shadow-xl" style="background: var(--dock); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); border-color: var(--border);">
-        <div id="tabs" class="grid grid-cols-5 items-center gap-0.5"></div>
+        <div id="tabs" class="grid grid-cols-4 items-center gap-0.5"></div>
       </nav>
     </div>
 
@@ -784,10 +784,16 @@ function fmtHours(h) {
   return `${mins}m`;
 }
 
+function isToday(e) {
+  if (!e.createdAtMs) return true;
+  const d = new Date(); d.setHours(0, 0, 0, 0);
+  return e.createdAtMs >= d.getTime();
+}
+
 function countDiapers(c) {
   if (!c) return { wet: 0, stool: 0 };
   let wet = 0, stool = 0;
-  c.entries.forEach(e => {
+  c.entries.filter(isToday).forEach(e => {
     if (e.type === 'water' && e.wet) wet++;
     if (e.type === 'diaper') {
       if (e.diaperType === 'wet' || e.diaperType === 'both') wet++;
@@ -1058,6 +1064,9 @@ function renderAuthScreen() {
       </div>
 
       <div class="text-center pt-6 space-y-2">
+        <button onclick="enterDemo()" class="w-full py-3 rounded-full text-sm font-bold cursor-pointer active:scale-[0.98] transition" style="background: var(--soft); color: var(--ink);">
+          ✨ Try demo
+        </button>
         <button onclick="enterGuest()" class="text-xs font-bold cursor-pointer" style="color: var(--brand);">
           Continue as Guest (this device only) →
         </button>
@@ -1220,6 +1229,18 @@ function restoreTodayCarousel() {
   todayCarouselScroll(el);
 }
 
+function agoShort(ms) {
+  if (!ms) return "";
+  const m = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  return m < 1 ? "now" : m < 60 ? m + "m ago" : m < 48 * 60 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago";
+}
+// One short "what now" tip (2–4 words), only when something needs doing. Facts and care prompts only — never dosing advice.
+function todayTip(latest, waterPct, overWater) {
+  if (!latest) return null;
+  if (latest.tempC >= 39.5) return { tone: "alert", text: "High — tap SOS if worried" };
+  return null;
+}
+
 function renderToday() {
   const c = child();
   if (!c) return renderEmptyChildPrompt();
@@ -1234,7 +1255,7 @@ function renderToday() {
 
   const lastMed = c.entries.find(e => e.type === 'med');
   const lastMore = c.entries.find(e => !['temp', 'med', 'water'].includes(e.type));
-  const waters = c.entries.filter(e => e.type === 'water');
+  const waters = c.entries.filter(e => e.type === 'water' && isToday(e));
   const waterMl = waters.reduce((s, w) => s + (w.ml || 0), 0);
   const targetMl = dailyWaterGoalMl(c.age, c.weightKg);
   const waterPct = Math.round((waterMl / targetMl) * 100);
@@ -1274,53 +1295,65 @@ function renderToday() {
             <span class="text-[28px] font-semibold opacity-75">.${t.d}${t.u}</span>
           </div>
 
-          <div class="text-xs mt-1.5 tabular" style="color: var(--muted);">
-            ${peakC !== null ? `Peak today <strong style="color: var(--ink);">${fmtT(peakC).full}</strong>` : 'Tap below to record first temperature'}
+          <div class="text-xs mt-2 tabular font-semibold" style="color: var(--muted);">
+            ${(() => {
+              const prev = tList[1];
+              if (!hasTemp) return "No reading yet";
+              if (!prev) return "First reading";
+              const d = latest.tempC - prev.tempC;
+              const col = d <= -0.3 ? "var(--brand)" : d >= 0.3 ? "var(--danger)" : "var(--muted)";
+              const gap = latest.createdAtMs && prev.createdAtMs ? ` in ${fmtGap(latest.createdAtMs - prev.createdAtMs).replace(/ \d+m$/, "")}` : "";
+              return `<span style="color:${col};">${d < 0 ? "↓" : d > 0 ? "↑" : "→"} ${fmtDelta(d).replace(/^[+−]/, "")}${gap}</span>`;
+            })()}
           </div>
         </div>
 
-        <!-- Display-Only Sleek Horizontal Glass-Bulb Thermometer -->
-        <div class="relative z-10 w-full mt-5 mb-5 px-1">
-          <div class="flex items-center">
-            <div class="mini-thermo-bulb" style="background: ${st.hex};"></div>
-            <div class="flex-1 h-4 -ml-2 pl-2.5 pr-1.5 rounded-r-full flex items-center relative overflow-hidden" style="background: var(--soft); border: 1px solid var(--border);">
-              <div class="h-2 rounded-full transition-all" style="width: ${fillPct.toFixed(1)}%; background: ${st.mercury};"></div>
-            </div>
-          </div>
-          <div class="flex justify-between text-xs mt-1.5 pl-6 pr-1 tabular" style="color: var(--muted);">
-            <span>${state.unit === 'imperial' ? '96°' : '35.5°'}</span>
-            <span style="color: var(--warn); font-weight: 700;">${state.unit === 'imperial' ? '100.4°' : '38.0°'}</span>
-            <span>${state.unit === 'imperial' ? '106°' : '41.2°'}</span>
-          </div>
-        </div>
-
-        <div class="relative z-10 flex items-center justify-center gap-3 text-xs font-semibold tabular" style="color: var(--muted);">
-          <button onclick="openSheet('med')" class="flex items-center gap-1.5 min-w-0 cursor-pointer">
-            <span class="w-4 h-4 shrink-0 [&>svg]:w-4 [&>svg]:h-4" style="color: var(--med);">${ICONS.pill}</span>
-            <span class="truncate">${lastMed ? `${esc(lastMed.title)} · ${lastMed.createdAtMs ? (m => m < 60 ? m + 'm ago' : Math.floor(m / 60) + 'h ago')(Math.round((Date.now() - lastMed.createdAtMs) / 60000)) : esc(lastMed.time)}` : 'No medicine yet'}</span>
-          </button>
-          <span class="opacity-40">·</span>
-          <button onclick="openSheet('water')" class="flex items-center gap-1.5 shrink-0 cursor-pointer">
-            <span class="w-4 h-4 [&>svg]:w-4 [&>svg]:h-4" style="color: var(--water);">${ICONS.drop}</span>
-            <span style="color: ${overWater ? 'var(--warn)' : 'var(--muted)'};">${fmtMl(waterMl)} / ${fmtMl(targetMl)}</span>
-          </button>
-        </div>
+        ${(() => {
+          // Mini 24h temperature curve — fills the card with meaning, no extra text
+          const pts = tList.filter(x => x.createdAtMs && x.createdAtMs >= Date.now() - 24 * 3600e3).slice().reverse();
+          if (pts.length < 2) return "";
+          const W = 300, H = 64, t0 = pts[0].createdAtMs, t1 = pts[pts.length - 1].createdAtMs;
+          const lo = Math.min(36.5, ...pts.map(p => p.tempC)) - 0.2, hi = Math.max(39.5, ...pts.map(p => p.tempC)) + 0.2;
+          const X = ms => 4 + (ms - t0) / Math.max(1, t1 - t0) * (W - 8), Y = v => 4 + (1 - (v - lo) / (hi - lo)) * (H - 8);
+          const xy = pts.map(p => [X(p.createdAtMs), Y(p.tempC)]);
+          let d = `M ${xy[0][0].toFixed(1)} ${xy[0][1].toFixed(1)}`;
+          for (let i = 1; i < xy.length; i++) { const cx = (xy[i - 1][0] + xy[i][0]) / 2; d += ` C ${cx.toFixed(1)} ${xy[i - 1][1].toFixed(1)}, ${cx.toFixed(1)} ${xy[i][1].toFixed(1)}, ${xy[i][0].toFixed(1)} ${xy[i][1].toFixed(1)}`; }
+          const last = xy[xy.length - 1], y38 = Y(38).toFixed(1);
+          return `<button onclick="switchTab('chart')" aria-label="Open chart" class="relative z-10 block w-full mt-4 cursor-pointer">
+            <svg viewBox="0 0 ${W} ${H}" class="w-full h-16 overflow-visible">
+              <defs><linearGradient id="todaySpark" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${st.hex}" stop-opacity="0.25"/><stop offset="100%" stop-color="${st.hex}" stop-opacity="0"/></linearGradient></defs>
+              <line x1="0" y1="${y38}" x2="${W}" y2="${y38}" stroke="var(--warn)" stroke-opacity="0.4" stroke-dasharray="3 5"/>
+              <path d="${d} L ${last[0].toFixed(1)} ${H} L ${xy[0][0].toFixed(1)} ${H} Z" fill="url(#todaySpark)"/>
+              <path d="${d}" fill="none" stroke="${st.hex}" stroke-width="2.5" stroke-linecap="round"/>
+              <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="4.5" fill="${st.hex}" stroke="var(--card-solid)" stroke-width="2"/>
+            </svg>
+            <div class="flex justify-between text-[11px] font-semibold mt-1 tabular" style="color: var(--muted);"><span>${esc(pts[0].time)}</span><span>${esc(pts[pts.length - 1].time)}</span></div>
+          </button>`;
+        })()}
+        ${(() => {
+          const tip = todayTip(latest, waterPct, overWater);
+          if (!tip) return "";
+          const alert = tip.tone === "alert";
+          return `<div class="relative z-10 mt-4 flex justify-center">
+            <button onclick="openSheet('sos')" class="px-4 py-2 rounded-full text-sm font-bold cursor-pointer active:scale-95 transition" style="background: ${alert ? "rgba(220,62,85,0.14)" : "var(--soft)"}; color: ${alert ? "var(--danger)" : "var(--ink)"};">${tip.text} →</button>
+          </div>`;
+        })()}
       </div>
 
       <!-- ROUND QUICK ACTIONS (Revolut-style) -->
       ${(() => {
         const R = 25, C = 2 * Math.PI * R, pct = Math.min(1, waterMl / targetMl);
-        const btn = (onclick, label, color, inner) => `
+        const btn = (onclick, label, color, inner, sub) => `
           <button onclick="${onclick}" class="flex flex-col items-center gap-1.5 cursor-pointer active:scale-95 transition">
             <span class="relative w-14 h-14 rounded-full glass-card flex items-center justify-center" style="color: ${color};">${inner}</span>
-            <span class="text-xs font-semibold" style="color: var(--ink);">${label}</span>
+            <span class="text-xs font-semibold leading-tight text-center" style="color: var(--ink);">${label}<br><span class="text-[11px] font-medium tabular" style="color: var(--muted);">${sub || "&nbsp;"}</span></span>
           </button>`;
         const ring = `<svg class="absolute inset-0 w-14 h-14 -rotate-90" viewBox="0 0 56 56"><circle cx="28" cy="28" r="${R}" fill="none" stroke="var(--water-soft)" stroke-width="3"/><circle cx="28" cy="28" r="${R}" fill="none" stroke="${overWater ? 'var(--warn)' : 'var(--water)'}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${(C * pct).toFixed(1)} ${C.toFixed(1)}"/></svg>`;
         return `<div class="grid grid-cols-4 pt-1">
-          ${btn("openSheet('temp')", "Temp", "var(--danger)", ICONS.today)}
-          ${btn("openSheet('med')", "Medicine", "var(--med)", ICONS.pill)}
-          ${btn("openSheet('water')", "Water", "var(--water)", ring + ICONS.drop)}
-          ${btn("todayCarouselGo(1)", "More", "var(--ink)", '<svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>')}
+          ${btn("openSheet('temp')", "Temp", "var(--danger)", ICONS.today, latest ? agoShort(latest.createdAtMs) : "")}
+          ${btn("openSheet('med')", "Medicine", "var(--med)", ICONS.pill, lastMed ? agoShort(lastMed.createdAtMs) : "")}
+          ${btn("openSheet('water')", "Water", "var(--water)", ring + ICONS.drop, waterPct + "%")}
+          ${btn("todayCarouselGo(1)", "More", "var(--ink)", '<svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>', "Notes")}
         </div>`;
       })()}
       </div>
@@ -1527,8 +1560,8 @@ function renderChart() {
     const lm = last('med', 8); if (lm) out.push(['var(--med)', `${esc(lm.title || 'Medicine')} ${fmtGap(st - lm.createdAtMs)} before`]);
     const lf = last('food', 6); if (lf) out.push(['#F59E0B', `Ate ${fmtGap(st - lf.createdAtMs)} before`]);
     const ml = all.filter(e => e.type === 'water' && e.createdAtMs <= st && e.createdAtMs >= st - 3 * HOUR).reduce((s, w) => s + (w.ml || 0), 0);
-    out.push(['var(--water)', ml ? `${fmtMl(ml)} drunk in 3h` : 'No fluids in 3h']);
-    return out;
+    out.splice(1, 0, ['var(--water)', ml ? `${fmtMl(ml)} drunk in 3h` : 'No fluids in 3h']);
+    return out.slice(0, 2);
   };
   const chipRow = items => items.map(([col, txt]) => `<span class="px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap" style="background:var(--soft); color:var(--ink);"><span style="color:${col};">●</span> ${txt}</span>`).join('');
 
@@ -1627,12 +1660,18 @@ function renderChart() {
 
   return `
     <div class="pt-6 px-4 pb-28 space-y-4">
+      <div class="flex items-center justify-between px-1">
+        <h2 class="text-2xl font-bold" style="color: var(--ink);">Chart</h2>
+        <button onclick="switchTab('report')" class="flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-bold cursor-pointer active:scale-95 transition" style="background: var(--cta-bg); color: var(--cta-ink);">
+          <span class="[&>svg]:w-4 [&>svg]:h-4">${ICONS.report}</span>Doctor report
+        </button>
+      </div>
       <div class="glass-card rounded-[28px] pt-5 pb-4 px-3">
-        <div class="px-2 min-h-[118px]">
+        <div class="px-2">
           <div class="text-xs font-semibold" style="color: var(--muted);">${esc(c.name)}</div>
-          <div id="nnBig" class="text-5xl font-bold tabular tracking-tight leading-tight" style="color: var(--ink);">${defSnap ? defSnap.big : ''}</div>
-          <div id="nnSub" class="text-xs font-semibold mt-0.5" style="color: var(--muted);">${defSnap ? esc(defSnap.sub) : ''}</div>
-          <div id="nnCtx" class="flex flex-wrap gap-1.5 mt-2.5">${defSnap ? defSnap.ctx : ''}</div>
+          <div id="nnBig" class="h-[56px] flex items-end text-5xl font-bold tabular tracking-tight leading-none whitespace-nowrap overflow-hidden" style="color: var(--ink);">${defSnap ? defSnap.big : ''}</div>
+          <div id="nnSub" class="h-4 mt-1 text-xs font-semibold truncate" style="color: var(--muted);">${defSnap ? esc(defSnap.sub) : ''}</div>
+          <div id="nnCtx" class="h-7 mt-2.5 flex flex-nowrap gap-1.5 overflow-hidden">${defSnap ? defSnap.ctx : ''}</div>
         </div>
         <svg viewBox="0 0 ${W} ${H}" data-w="${W}" class="w-full mt-2 select-none" style="height:auto; touch-action: pan-y; cursor: crosshair;"
              onpointermove="nnScrub(event)" onpointerdown="nnScrub(event)" onpointerleave="nnScrubReset(event)">${svg}</svg>
@@ -1745,7 +1784,7 @@ function buildSummaryText(c) {
   const tList = temps(c);
   const meds = c.entries.filter(e => e.type === 'med');
   const notes = c.entries.filter(e => e.type === 'note');
-  const waters = c.entries.filter(e => e.type === 'water');
+  const waters = c.entries.filter(e => e.type === 'water' && isToday(e));
   const latest = tList[0] || null;
   const peakEntry = tList.length ? tList.reduce((a, b) => (b.tempC > a.tempC ? b : a), tList[0]) : null;
   const waterMl = waters.reduce((s, w) => s + (w.ml || 0), 0);
@@ -1794,7 +1833,7 @@ function renderReport() {
   const meds = c.entries.filter(e => e.type === 'med');
   const notes = c.entries.filter(e => e.type === 'note');
   const photos = c.entries.filter(e => e.photo);
-  const waters = c.entries.filter(e => e.type === 'water');
+  const waters = c.entries.filter(e => e.type === 'water' && isToday(e));
   const latest = tList[0] || null;
   const peakEntry = tList.length ? tList.reduce((a, b) => (b.tempC > a.tempC ? b : a), tList[0]) : null;
   const waterMl = waters.reduce((s, w) => s + (w.ml || 0), 0);
@@ -1850,6 +1889,7 @@ function renderReport() {
 
   return `
     <div class="pt-6 px-4 pb-28 print-pad-0 space-y-4">
+      <button onclick="switchTab('chart')" class="no-print px-1 text-sm font-bold cursor-pointer" style="color: var(--brand);">← Chart</button>
       <div class="px-1 flex items-start justify-between gap-3">
         <div>
           <h2 class="text-2xl font-bold" style="color: var(--ink);">Doctor Summary</h2>
@@ -2056,7 +2096,7 @@ let syncReconnectTimer = null;
 
 function waterBudget(c) {
   const goalMl = c ? dailyWaterGoalMl(c.age, c.weightKg) : 1200;
-  const todayMl = c ? c.entries.filter(e => e.type === 'water').reduce((s, w) => s + (w.ml || 0), 0) : 0;
+  const todayMl = c ? c.entries.filter(e => e.type === 'water' && isToday(e)).reduce((s, w) => s + (w.ml || 0), 0) : 0;
   const pct = Math.round((todayMl / goalMl) * 100);
   return { goalMl, todayMl, pct, over: todayMl > goalMl };
 }
@@ -2701,6 +2741,53 @@ async function submitAuth() {
   } catch {
     await finishLocalAuth();
   }
+}
+
+// Pitch/demo mode: a guest session with one realistic fever day, built relative to "now" so the chart always looks fresh.
+function buildDemoEntries() {
+  const now = Date.now();
+  const rows = [
+    [30, { type: 'temp', tempC: 37.1 }], [28, { type: 'food', quality: 'Ate well', title: 'Porridge' }],
+    [26, { type: 'water', ml: 200 }], [24, { type: 'temp', tempC: 37.6 }], [22, { type: 'temp', tempC: 38.3 }],
+    [21.8, { type: 'med', title: 'Paracetamol', dose: '180 mg' }], [20.4, { type: 'temp', tempC: 37.5 }],
+    [13, { type: 'sleep', hours: 7.5, quality: 'Restless' }],
+    [12, { type: 'temp', tempC: 38.9, comment: 'Woke up hot' }], [11.9, { type: 'med', title: 'Ibuprofen', dose: '100 mg' }],
+    [11.7, { type: 'pulse', bpm: 132 }], [10.3, { type: 'temp', tempC: 38.0 }], [9.8, { type: 'temp', tempC: 37.5, comment: 'Playing again' }],
+    [9, { type: 'food', quality: 'Ate little', title: 'Yogurt' }], [8, { type: 'diaper', diaperType: 'wet' }],
+    [5, { type: 'temp', tempC: 38.4 }], [4.6, { type: 'sleep', hours: 1.5, quality: 'Calm' }],
+    [4, { type: 'breathing', breathingTags: ['Cough'], respRate: 28 }], [3.6, { type: 'temp', tempC: 39.1 }],
+    [3.5, { type: 'med', title: 'Paracetamol', dose: '180 mg' }], [3.3, { type: 'water', ml: 150 }],
+    [2.2, { type: 'temp', tempC: 38.2 }], [1.6, { type: 'water', ml: 200 }], [1.2, { type: 'note', skin: ['Rash'], comment: 'Small spots on chest' }],
+    [0.9, { type: 'diaper', diaperType: 'both', stool: 'Soft' }], [0.6, { type: 'water', ml: 120 }], [0.3, { type: 'temp', tempC: 37.8 }]
+  ];
+  return rows.map(([hAgo, e], i) => {
+    const ms = Math.round(now - hAgo * 3600e3);
+    const d = new Date(ms);
+    const time = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    return Object.assign({ id: 'demo' + i, time, createdAtMs: ms, author: i % 3 ? 'Mom' : 'Dad', comment: '', photo: '', note: '' }, e,
+      e.type === 'water' ? { title: 'Water', wet: false } : {});
+  }).reverse();
+}
+
+function enterDemo() {
+  disconnectSyncStream();
+  state.token = '';
+  state.localUser = '';
+  state.userName = 'Guest';
+  state.isGuest = true;
+  state.signedIn = true;
+  const demo = {
+    id: 'demo_mia', name: 'Mia', age: 3, weightKg: 14, allergies: 'None', doctor: '',
+    familyCode: generateFamilyCode(), familyMembers: [], reminders: [], entries: buildDemoEntries()
+  };
+  state.children = [demo, ...state.children.filter(x => x.id !== 'demo_mia')];
+  state.childId = demo.id;
+  state.view = 'app';
+  state.tab = 'today';
+  state.todaySlide = 0;
+  persist();
+  render();
+  toast('Demo loaded · Mia, one fever day');
 }
 
 function enterGuest() {
@@ -3370,11 +3457,10 @@ function render() {
     { id: 'today', label: 'Today', icon: ICONS.today },
     { id: 'chart', label: 'Chart', icon: ICONS.chart },
     { id: 'family', label: 'Family', icon: ICONS.family },
-    { id: 'report', label: 'Doctor', icon: ICONS.report },
     { id: 'settings', label: 'Settings', icon: ICONS.settings }
   ];
   document.getElementById('tabs').innerHTML = tabDefs.map(t => {
-    const act = state.tab === t.id;
+    const act = state.tab === t.id || (t.id === 'chart' && state.tab === 'report');
     return `
       <button onclick="switchTab('${t.id}')" class="flex flex-col items-center gap-0.5 py-1.5 rounded-full cursor-pointer transition" style="background: ${act ? 'var(--brand-soft)' : 'transparent'}; color: ${act ? 'var(--brand)' : 'var(--muted)'};">
         ${t.icon}
