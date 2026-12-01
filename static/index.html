@@ -3603,6 +3603,14 @@ async function bootApp() {
       setTimeout(() => toast(`Imported ${merged.name}'s diary`), 200);
     } catch {}
   }
+  // Shareable demo link: nestnote.github.io/?demo opens the sample day with no sign-up.
+  // Skipped for real signed-in accounts; the flag is removed so a refresh keeps what the visitor tapped.
+  const wantsDemo = new URLSearchParams(window.location.search).has('demo') || window.location.hash === '#demo';
+  if (wantsDemo && !state.token) {
+    history.replaceState(null, '', window.location.pathname);
+    enterDemo();
+    return;
+  }
   if (state.view === 'loading') {
     state.view = nextView;
     render();
