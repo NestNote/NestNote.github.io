@@ -1374,6 +1374,7 @@ function responseChip(r) {
 
 // Live scrubbing: snap the header to the nearest logged moment without re-rendering the screen.
 let nnSnaps = [];
+let nnLastSnap = null;
 function nnShowSnap(s) {
   if (!s) return;
   const big = document.getElementById('nnBig'), sub = document.getElementById('nnSub'), ctx = document.getElementById('nnCtx');
@@ -1389,9 +1390,18 @@ function nnScrub(ev) {
   const vx = (ev.clientX - r.left) / r.width * Number(svg.dataset.w);
   let best = null;
   nnSnaps.forEach(s => { if (!best || Math.abs(s.x - vx) < Math.abs(best.x - vx)) best = s; });
-  nnShowSnap(best);
+  if (best && best !== nnLastSnap) {
+    nnLastSnap = best;
+    if (ev.pointerType === "touch" && navigator.vibrate) navigator.vibrate(4); // light tick like a banking app
+    nnShowSnap(best);
+  }
 }
-function nnScrubReset() { nnShowSnap(nnSnaps.find(s => s.isDefault)); }
+// Mouse: leaving the chart returns to the latest reading. Touch: keep what the finger chose so it can be read.
+function nnScrubReset(ev) {
+  if (ev && ev.pointerType !== "mouse") return;
+  nnLastSnap = null;
+  nnShowSnap(nnSnaps.find(s => s.isDefault));
+}
 
 function renderChart() {
   const c = child();
@@ -1449,7 +1459,7 @@ function renderChart() {
   };
   const chipRow = items => items.map(([col, txt]) => `<span class="px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap" style="background:var(--soft); color:var(--ink);"><span style="color:${col};">●</span> ${txt}</span>`).join('');
 
-  nnSnaps = [];
+  nnSnaps = []; nnLastSnap = null;
   tList.forEach(t => nnSnaps.push({
     x: x(t.createdAtMs).toFixed(1), y: yT(t.tempC).toFixed(1), dotColor: statusOf(t.tempC).hex, color: 'var(--ink)',
     big: `${fmtT(t.tempC).w}.${fmtT(t.tempC).d}<span class="text-2xl">${fmtT(t.tempC).u}</span>`,
@@ -1482,7 +1492,7 @@ function renderChart() {
   if (tList.length) {
     const fy = yT(38).toFixed(1);
     svg += `<line x1="${pX}" y1="${fy}" x2="${W - pX}" y2="${fy}" stroke="var(--warn)" stroke-opacity="0.45" stroke-dasharray="3 5"/>
-            <text x="${W - pX}" y="${fy - 5}" text-anchor="end" font-size="10" font-weight="600" fill="var(--warn)">${fmtT(38).w}°</text>`;
+            <text x="${pX}" y="${fy - 5}" text-anchor="start" font-size="10" font-weight="600" fill="var(--warn)">${fmtT(38).w}°</text>`;
     const pts = tList.map(t => [x(t.createdAtMs), yT(t.tempC)]);
     let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
     for (let i = 1; i < pts.length; i++) {
@@ -1552,7 +1562,7 @@ function renderChart() {
           <div id="nnCtx" class="flex flex-wrap gap-1.5 mt-2.5">${defSnap ? defSnap.ctx : ''}</div>
         </div>
         <svg viewBox="0 0 ${W} ${H}" data-w="${W}" class="w-full mt-2 select-none" style="height:auto; touch-action: pan-y; cursor: crosshair;"
-             onpointermove="nnScrub(event)" onpointerdown="nnScrub(event)" onpointerleave="nnScrubReset()">${svg}</svg>
+             onpointermove="nnScrub(event)" onpointerdown="nnScrub(event)" onpointerleave="nnScrubReset(event)">${svg}</svg>
         ${chips}
       </div>
       <div class="glass-card rounded-[28px] pb-2 overflow-hidden">
