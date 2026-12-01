@@ -1299,83 +1299,266 @@ function renderToday() {
     </div>`;
 }
 
+// ===== Care chart: one calm line you can scrub + an activity feed (Revolut-style) =====
+const CHART_RANGES = [['1d', '1D', 24], ['3d', '3D', 72], ['1w', '1W', 168], ['all', 'All', 0]];
+const EVENT_KINDS = {
+  med: { icon: 'pill', color: 'var(--med)' },
+  food: { icon: 'food', color: '#F59E0B' },
+  water: { icon: 'drop', color: 'var(--water)' },
+  sleep: { icon: 'sleep', color: '#818CF8' },
+  diaper: { icon: 'diaper', color: '#14B8A6' },
+  pulse: { icon: 'pulse', color: '#E11D48' },
+  breathing: { icon: 'breathing', color: '#10B981' },
+  note: { icon: 'note', color: 'var(--muted)' },
+  custom: { icon: 'custom', color: 'var(--ink)' }
+};
+const HOUR = 3600e3;
+
+function svgIcon(name, x, y, size, color) {
+  return (ICONS[name] || '').replace(/class="[^"]*"/, `x="${x}" y="${y}" width="${size}" height="${size}" style="color:${color}"`);
+}
+function fmtClock(ms) {
+  const d = new Date(ms), today = new Date();
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === today.toDateString() ? hm : `${d.toLocaleDateString([], { weekday: 'short' })} ${hm}`;
+}
+function fmtGap(ms) {
+  const m = Math.round(Math.abs(ms) / 60000);
+  if (m < 1) return 'same time';
+  const h = Math.floor(m / 60), r = m % 60;
+  return h ? (r ? `${h}h ${r}m` : `${h}h`) : `${r}m`;
+}
+function fmtDelta(dc) {
+  const v = state.unit === 'imperial' ? dc * 9 / 5 : dc;
+  return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)}°`;
+}
+function dayLabel(ms) {
+  const d = new Date(ms), t = new Date();
+  const y = new Date(); y.setDate(t.getDate() - 1);
+  if (d.toDateString() === t.toDateString()) return 'Today';
+  if (d.toDateString() === y.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
+}
+function entryKind(e) {
+  if (e.type === 'temp') return { icon: 'today', color: statusOf(e.tempC).hex };
+  return EVENT_KINDS[e.type] || EVENT_KINDS.custom;
+}
+function entryTitle(e) {
+  switch (e.type) {
+    case 'temp': return 'Temperature';
+    case 'med': return e.title || 'Medicine';
+    case 'food': return e.title || 'Food';
+    case 'water': return 'Fluids';
+    case 'sleep': return 'Sleep';
+    case 'diaper': return 'Diaper';
+    case 'pulse': return 'Pulse';
+    case 'breathing': return 'Breathing';
+    case 'note': return (e.skin && e.skin.length) ? e.skin.join(', ') : 'Note';
+    default: return e.customName || 'Custom';
+  }
+}
+
+// Medicine: temperature shortly before the dose vs the lowest reading in the next 6 hours.
+function medResponse(m, allTemps) {
+  const t0 = m.createdAtMs;
+  const before = allTemps.filter(t => t.createdAtMs >= t0 - 3 * HOUR && t.createdAtMs <= t0 + 10 * 60e3).pop() || null;
+  const after = allTemps.filter(t => t.createdAtMs > t0 + 10 * 60e3 && t.createdAtMs <= t0 + 6 * HOUR);
+  const low = after.length ? after.reduce((a, b) => (b.tempC < a.tempC ? b : a)) : null;
+  return { before, low, delta: before && low ? low.tempC - before.tempC : null };
+}
+function responseChip(r) {
+  if (r.delta === null) return '';
+  const good = r.delta <= -0.5;
+  return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold tabular whitespace-nowrap" style="background:${good ? 'var(--brand-soft)' : 'rgba(217,119,6,0.14)'}; color:${good ? 'var(--brand)' : 'var(--warn)'};">${fmtDelta(r.delta)} in ${fmtGap(r.low.createdAtMs - r.before.createdAtMs)}</span>`;
+}
+
+// Live scrubbing: snap the header to the nearest logged moment without re-rendering the screen.
+let nnSnaps = [];
+function nnShowSnap(s) {
+  if (!s) return;
+  const big = document.getElementById('nnBig'), sub = document.getElementById('nnSub'), ctx = document.getElementById('nnCtx');
+  const cur = document.getElementById('nnCur'), dot = document.getElementById('nnDot');
+  if (!big) return;
+  big.innerHTML = s.big; big.style.color = s.color;
+  sub.textContent = s.sub; ctx.innerHTML = s.ctx;
+  cur.setAttribute('x1', s.x); cur.setAttribute('x2', s.x);
+  dot.setAttribute('cx', s.x); dot.setAttribute('cy', s.y); dot.setAttribute('fill', s.dotColor);
+}
+function nnScrub(ev) {
+  const svg = ev.currentTarget, r = svg.getBoundingClientRect();
+  const vx = (ev.clientX - r.left) / r.width * Number(svg.dataset.w);
+  let best = null;
+  nnSnaps.forEach(s => { if (!best || Math.abs(s.x - vx) < Math.abs(best.x - vx)) best = s; });
+  nnShowSnap(best);
+}
+function nnScrubReset() { nnShowSnap(nnSnaps.find(s => s.isDefault)); }
+
 function renderChart() {
   const c = child();
   if (!c) return renderEmptyChildPrompt();
-  const tList = temps(c).slice().reverse();
-  const hasT = tList.length > 0;
-  const peak = hasT ? Math.max(...tList.map(x => x.tempC)) : null;
-  const W = 310, H = 150, pL = 12, pR = 54, pT = 18, pB = 20;
-  const yOf = v => pT + (1 - (Math.max(36.2, Math.min(40.2, v)) - 36.2) / 4.0) * (H - pT - pB);
-  const pts = tList.map((t, i) => ({ x: pL + (tList.length > 1 ? i / (tList.length - 1) : 0.5) * (W - pL - pR), y: yOf(t.tempC), t }));
-  let d = pts.length ? `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}` : '';
-  for (let i = 1; i < pts.length; i++) {
-    const cx = (pts[i - 1].x + pts[i].x) / 2;
-    d += ` C ${cx.toFixed(1)} ${pts[i - 1].y.toFixed(1)}, ${cx.toFixed(1)} ${pts[i].y.toFixed(1)}, ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}`;
+
+  const range = state.chartRange && CHART_RANGES.some(r => r[0] === state.chartRange) ? state.chartRange : '1d';
+  const hrs = CHART_RANGES.find(r => r[0] === range)[2];
+  const all = c.entries.filter(e => e.createdAtMs > 0).slice().sort((a, b) => a.createdAtMs - b.createdAtMs);
+  const now = Date.now();
+
+  const chips = `
+    <div class="flex gap-1.5 justify-center">
+      ${CHART_RANGES.map(([id, label]) => `
+        <button onclick="state.chartRange='${id}'; render();" class="px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer" style="background:${id === range ? 'var(--ink)' : 'transparent'}; color:${id === range ? 'var(--card-solid)' : 'var(--muted)'};">${label}</button>`).join('')}
+    </div>`;
+
+  if (!all.length) {
+    return `
+      <div class="pt-6 px-4 pb-28 space-y-4">
+        <div class="glass-card rounded-[28px] py-10 px-4 text-center space-y-2">
+          <div class="text-sm font-bold" style="color: var(--ink);">Nothing logged yet</div>
+          <p class="text-xs" style="color: var(--muted);">Log temperature, medicine, food or fluids — they'll appear here on one line.</p>
+        </div>
+      </div>`;
   }
-  const area = pts.length > 1 ? `${d} L ${pts[pts.length - 1].x.toFixed(1)} ${H - pB} L ${pts[0].x.toFixed(1)} ${H - pB} Z` : '';
+
+  const latestMs = all[all.length - 1].createdAtMs;
+  let start, end;
+  if (!hrs) { start = all[0].createdAtMs - 30 * 60e3; end = Math.max(latestMs + 30 * 60e3, start + 6 * HOUR); }
+  else { end = latestMs < now - hrs * HOUR ? latestMs + HOUR : now; start = end - hrs * HOUR; }
+  const firstIn = all.find(e => e.createdAtMs >= start);
+  if (hrs && firstIn) start = Math.min(end - 6 * HOUR, Math.max(start, firstIn.createdAtMs - 30 * 60e3)); // hug the data, keep at least 6h
+
+  const inWin = all.filter(e => e.createdAtMs >= start && e.createdAtMs <= end);
+  const allTemps = all.filter(e => e.type === 'temp');
+  const tList = inWin.filter(e => e.type === 'temp');
+  const bubbles = inWin.filter(e => e.type === 'med' || e.type === 'food' || e.type === 'water');
+
+  // ---- Geometry ----
+  const W = 340, pX = 14, lineTop = 14, lineH = 150, bubbleY = lineTop + lineH + 22, H = bubbleY + 34;
+  const x = ms => pX + (ms - start) / (end - start) * (W - 2 * pX);
+  const tVals = tList.map(t => t.tempC);
+  const lo = Math.min(36.4, ...tVals.map(v => v - 0.3)), hi = Math.max(39.6, ...tVals.map(v => v + 0.3));
+  const yT = v => lineTop + (1 - (v - lo) / (hi - lo)) * lineH;
+
+  // ---- Snap points (what the header shows while scrubbing) ----
+  const contextFor = st => {
+    const out = [];
+    const last = (type, maxH) => all.filter(e => e.type === type && e.createdAtMs < st && e.createdAtMs >= st - maxH * HOUR).pop();
+    const lm = last('med', 8); if (lm) out.push(['var(--med)', `${esc(lm.title || 'Medicine')} ${fmtGap(st - lm.createdAtMs)} before`]);
+    const lf = last('food', 6); if (lf) out.push(['#F59E0B', `Ate ${fmtGap(st - lf.createdAtMs)} before`]);
+    const ml = all.filter(e => e.type === 'water' && e.createdAtMs <= st && e.createdAtMs >= st - 3 * HOUR).reduce((s, w) => s + (w.ml || 0), 0);
+    out.push(['var(--water)', ml ? `${fmtMl(ml)} drunk in 3h` : 'No fluids in 3h']);
+    return out;
+  };
+  const chipRow = items => items.map(([col, txt]) => `<span class="px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap" style="background:var(--soft); color:var(--ink);"><span style="color:${col};">●</span> ${txt}</span>`).join('');
+
+  nnSnaps = [];
+  tList.forEach(t => nnSnaps.push({
+    x: x(t.createdAtMs).toFixed(1), y: yT(t.tempC).toFixed(1), dotColor: statusOf(t.tempC).hex, color: 'var(--ink)',
+    big: `${fmtT(t.tempC).w}.${fmtT(t.tempC).d}<span class="text-2xl">${fmtT(t.tempC).u}</span>`,
+    sub: `${fmtClock(t.createdAtMs)} · ${t.note || statusOf(t.tempC).label}`,
+    ctx: chipRow(contextFor(t.createdAtMs))
+  }));
+  bubbles.forEach(e => {
+    const k = entryKind(e);
+    let ctx = '';
+    if (e.type === 'med') {
+      const r = medResponse(e, allTemps);
+      ctx = r.delta !== null
+        ? chipRow([[statusOf(r.before.tempC).hex, `${fmtT(r.before.tempC).full} → ${fmtT(r.low.tempC).full}`]]) + ' ' + responseChip(r)
+        : chipRow([['var(--muted)', r.before ? 'Waiting for the next reading' : 'No reading before this dose']]);
+    } else if (e.type === 'water') ctx = chipRow([['var(--water)', `+${fmtMl(e.ml || 0)}${e.wet ? ' · wet diaper' : ''}`]]);
+    else ctx = chipRow([['#F59E0B', esc(e.quality || 'Ate')]]);
+    nnSnaps.push({
+      id: e.id, x: x(e.createdAtMs).toFixed(1), y: bubbleY, dotColor: k.color, color: k.color,
+      big: `<span class="text-3xl">${esc(entryTitle(e))}${e.dose ? ` <span class="text-lg" style="color:var(--muted)">${esc(e.dose)}</span>` : ''}</span>`,
+      sub: fmtClock(e.createdAtMs), ctx
+    });
+  });
+  const defSnap = nnSnaps.find((s, i) => i === tList.length - 1) || nnSnaps[nnSnaps.length - 1];
+  if (defSnap) defSnap.isDefault = true;
+
+  // ---- SVG ----
+  let svg = `<defs><linearGradient id="nnArea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="var(--brand)" stop-opacity="0.22"/><stop offset="100%" stop-color="var(--brand)" stop-opacity="0"/>
+    </linearGradient></defs>`;
+  if (tList.length) {
+    const fy = yT(38).toFixed(1);
+    svg += `<line x1="${pX}" y1="${fy}" x2="${W - pX}" y2="${fy}" stroke="var(--warn)" stroke-opacity="0.45" stroke-dasharray="3 5"/>
+            <text x="${W - pX}" y="${fy - 5}" text-anchor="end" font-size="10" font-weight="600" fill="var(--warn)">${fmtT(38).w}°</text>`;
+    const pts = tList.map(t => [x(t.createdAtMs), yT(t.tempC)]);
+    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 1; i < pts.length; i++) {
+      const cx = (pts[i - 1][0] + pts[i][0]) / 2;
+      d += ` C ${cx.toFixed(1)} ${pts[i - 1][1].toFixed(1)}, ${cx.toFixed(1)} ${pts[i][1].toFixed(1)}, ${pts[i][0].toFixed(1)} ${pts[i][1].toFixed(1)}`;
+    }
+    if (pts.length > 1) svg += `<path d="${d} L ${pts[pts.length - 1][0].toFixed(1)} ${lineTop + lineH} L ${pts[0][0].toFixed(1)} ${lineTop + lineH} Z" fill="url(#nnArea)"/>`;
+    svg += `<path d="${d}" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`;
+    svg += pts.map(p => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.5" fill="var(--brand)"/>`).join('');
+  } else {
+    svg += `<text x="${W / 2}" y="${lineTop + lineH / 2}" text-anchor="middle" font-size="12" fill="var(--muted)">No temperature readings in this period</text>`;
+  }
+  // event bubbles: alternate two rows when they would overlap
+  const lastX = [-99, -99];
+  svg += bubbles.map(e => {
+    const bx = x(e.createdAtMs), k = entryKind(e);
+    const row = bx - lastX[0] >= 22 ? 0 : (bx - lastX[1] >= 22 ? 1 : 0);
+    lastX[row] = bx;
+    const by = bubbleY + row * 22 - 6;
+    const sn = nnSnaps.find(s => s.id === e.id); if (sn) sn.y = by;
+    return `<line x1="${bx.toFixed(1)}" y1="${lineTop + lineH}" x2="${bx.toFixed(1)}" y2="${by - 10}" stroke="${k.color}" stroke-opacity="0.25"/>
+      <circle cx="${bx.toFixed(1)}" cy="${by}" r="10" fill="var(--card-solid)" stroke="${k.color}" stroke-width="1.5"/>
+      ${svgIcon(k.icon, (bx - 6).toFixed(1), by - 6, 12, k.color)}`;
+  }).join('');
+  const dS = defSnap || { x: -10, y: -10, dotColor: 'transparent' };
+  svg += `<line id="nnCur" x1="${dS.x}" y1="${lineTop - 6}" x2="${dS.x}" y2="${lineTop + lineH}" stroke="var(--ink)" stroke-opacity="0.18" stroke-width="1.5"/>
+          <circle id="nnDot" cx="${dS.x}" cy="${dS.y}" r="6" fill="${dS.dotColor}" stroke="var(--card-solid)" stroke-width="2.5"/>`;
+
+  // ---- Feed (newest first, grouped by day) ----
+  const feed = inWin.slice().reverse();
+  const shown = state.showAll ? feed : feed.slice(0, 15);
+  const showAuthor = isFamilyChild(c);
+  let lastDay = '';
+  const feedHtml = shown.map(e => {
+    const k = entryKind(e), day = dayLabel(e.createdAtMs);
+    const header = day !== lastDay ? `<div class="px-4 pt-4 pb-1 text-xs font-bold" style="color: var(--muted);">${day}</div>` : '';
+    lastDay = day;
+    let right = '';
+    if (e.type === 'temp') right = `<span class="text-sm font-bold tabular" style="color:${statusOf(e.tempC).hex};">${fmtT(e.tempC).full}</span>`;
+    else if (e.type === 'med') right = responseChip(medResponse(e, allTemps)) || `<span class="text-xs" style="color: var(--muted);">${esc(e.dose || '')}</span>`;
+    else if (e.type === 'water') right = `<span class="text-sm font-bold tabular" style="color: var(--water);">+${fmtMl(e.ml || 0)}</span>`;
+    else if (e.type === 'sleep') right = `<span class="text-sm font-bold tabular" style="color: var(--ink);">${fmtHours(e.hours || 0)}</span>`;
+    else if (e.type === 'pulse') right = `<span class="text-sm font-bold tabular" style="color:#E11D48;">${esc(e.bpm)} bpm</span>`;
+    else if (e.type === 'food') right = `<span class="text-xs" style="color: var(--muted);">${esc(e.quality || '')}</span>`;
+    else if (e.type === 'diaper') right = `<span class="text-xs" style="color: var(--muted);">${esc(e.diaperType === 'both' ? 'wet + stool' : e.diaperType)}</span>`;
+    else if (e.type === 'breathing') right = `<span class="text-xs" style="color: var(--muted);">${e.respRate ? esc(e.respRate) + '/min' : esc((e.breathingTags || []).join(', '))}</span>`;
+    else if (e.type === 'custom') right = `<span class="text-xs font-bold" style="color: var(--ink);">${esc(e.customVal)}${e.customUnit ? ' ' + esc(e.customUnit) : ''}</span>`;
+    const sub = [fmtClock(e.createdAtMs).split(' ').pop(), showAuthor && e.author ? esc(e.author) : '', e.comment ? `“${esc(e.comment)}”` : ''].filter(Boolean).join(' · ');
+    return `${header}
+      <div class="flex items-center gap-3 px-4 py-2.5">
+        <span class="w-10 h-10 rounded-full flex items-center justify-center shrink-0" style="background:color-mix(in srgb, ${k.color} 14%, transparent); color:${k.color};">${ICONS[k.icon]}</span>
+        <div class="flex-1 min-w-0">
+          <div class="text-sm font-bold truncate" style="color: var(--ink);">${esc(entryTitle(e))}${e.type === 'med' && e.dose ? ` <span class="font-normal" style="color: var(--muted);">${esc(e.dose)}</span>` : ''}</div>
+          <div class="text-xs truncate" style="color: var(--muted);">${sub}</div>
+        </div>
+        <div class="shrink-0">${right}</div>
+      </div>`;
+  }).join('');
 
   return `
     <div class="pt-6 px-4 pb-28 space-y-4">
-      <div class="px-1">
-        <h2 class="text-2xl font-bold" style="color: var(--ink);">Temperature Curve</h2>
-        <p class="text-xs mt-0.5" style="color: var(--muted);">${esc(c.name)}${peak !== null ? ` · Peak ${fmtT(peak).full}` : ''}</p>
+      <div class="glass-card rounded-[28px] pt-5 pb-4 px-3">
+        <div class="px-2 min-h-[118px]">
+          <div class="text-xs font-semibold" style="color: var(--muted);">${esc(c.name)}</div>
+          <div id="nnBig" class="text-5xl font-bold tabular tracking-tight leading-tight" style="color: var(--ink);">${defSnap ? defSnap.big : ''}</div>
+          <div id="nnSub" class="text-xs font-semibold mt-0.5" style="color: var(--muted);">${defSnap ? esc(defSnap.sub) : ''}</div>
+          <div id="nnCtx" class="flex flex-wrap gap-1.5 mt-2.5">${defSnap ? defSnap.ctx : ''}</div>
+        </div>
+        <svg viewBox="0 0 ${W} ${H}" data-w="${W}" class="w-full mt-2 select-none" style="height:auto; touch-action: pan-y; cursor: crosshair;"
+             onpointermove="nnScrub(event)" onpointerdown="nnScrub(event)" onpointerleave="nnScrubReset()">${svg}</svg>
+        ${chips}
       </div>
-      <div class="glass-card rounded-[28px] p-4">
-        ${hasT ? `
-          <div class="flex items-center justify-between mb-3">
-            <span class="text-lg font-bold tabular">${fmtT(peak).full} <span class="text-xs font-normal" style="color: var(--muted);">peak</span></span>
-            <span class="px-2.5 py-1 rounded-full text-xs font-semibold" style="background: var(--brand-soft); color: var(--brand);">${tList.length} ${tList.length === 1 ? 'reading' : 'readings'}</span>
-          </div>
-          <svg viewBox="0 0 ${W} ${H}" class="w-full h-[160px] overflow-visible">
-            <defs>
-              <linearGradient id="gSimple" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="var(--brand)" stop-opacity="0.28"/>
-                <stop offset="100%" stop-color="var(--brand)" stop-opacity="0"/>
-              </linearGradient>
-            </defs>
-            <line x1="${pL}" y1="${yOf(38).toFixed(1)}" x2="${W - pR}" y2="${yOf(38).toFixed(1)}" stroke="#D97706" stroke-opacity="0.5" stroke-dasharray="4 4"/>
-            <text x="${W - 4}" y="${(yOf(39.5) + 4).toFixed(1)}" text-anchor="end" font-size="12" fill="var(--muted)">${state.unit==='imperial'?'103°':'39.5°'}</text>
-            <text x="${W - 4}" y="${(yOf(38.0) + 4).toFixed(1)}" text-anchor="end" font-size="12" fill="#D97706">${state.unit==='imperial'?'100°':'38.0°'}</text>
-            <text x="${W - 4}" y="${(yOf(36.5) + 4).toFixed(1)}" text-anchor="end" font-size="12" fill="var(--muted)">${state.unit==='imperial'?'98°':'36.5°'}</text>
-            ${area ? `<path d="${area}" fill="url(#gSimple)"/>` : ''}
-            ${pts.length > 1 ? `<path d="${d}" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round"/>` : ''}
-            ${pts.map(p => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="${statusOf(p.t.tempC).hex}" stroke="var(--card-solid)" stroke-width="2"/>`).join('')}
-          </svg>`
-        : `<div class="py-10 text-center space-y-2">
-            <div class="text-sm font-bold" style="color: var(--ink);">No temperature data yet</div>
-            <p class="text-xs" style="color: var(--muted);">Log a temperature reading to plot ${esc(c.name)}'s curve.</p>
-          </div>`}
+      <div class="glass-card rounded-[28px] pb-2 overflow-hidden">
+        ${feedHtml || `<div class="px-4 py-6 text-xs text-center" style="color: var(--muted);">Nothing logged in this period.</div>`}
+        ${feed.length > 15 ? `<button onclick="state.showAll=!state.showAll; render();" class="w-full py-3 text-xs font-semibold cursor-pointer" style="color: var(--brand);">${state.showAll ? 'Show less' : `See all (${feed.length})`}</button>` : ''}
       </div>
-      ${(() => {
-        const pList = c.entries.filter(e => e.type === 'pulse').slice().reverse();
-        if (!pList.length) return '';
-        const pMax = Math.max(...pList.map(x => x.bpm));
-        const pMin = Math.min(...pList.map(x => x.bpm));
-        const yMin = Math.max(50, Math.min(70, pMin - 10));
-        const yMax = Math.min(200, Math.max(150, pMax + 10));
-        const pY = v => pT + (1 - (v - yMin) / Math.max(1, yMax - yMin)) * (H - pT - pB);
-        const pPts = pList.map((p, i) => ({ x: pL + (pList.length > 1 ? i / (pList.length - 1) : 0.5) * (W - pL - pR), y: pY(p.bpm), p }));
-        let pd = `M ${pPts[0].x.toFixed(1)} ${pPts[0].y.toFixed(1)}`;
-        for (let i = 1; i < pPts.length; i++) {
-          const cx = (pPts[i - 1].x + pPts[i].x) / 2;
-          pd += ` C ${cx.toFixed(1)} ${pPts[i - 1].y.toFixed(1)}, ${cx.toFixed(1)} ${pPts[i].y.toFixed(1)}, ${pPts[i].x.toFixed(1)} ${pPts[i].y.toFixed(1)}`;
-        }
-        return `
-          <div class="glass-card rounded-[28px] p-4">
-            <div class="flex items-center justify-between mb-3">
-              <span class="text-sm font-bold" style="color: var(--ink);">Pulse Trend · <span class="tabular" style="color:#E11D48;">${pList[pList.length - 1].bpm} bpm</span></span>
-              <span class="px-2.5 py-1 rounded-full text-xs font-semibold" style="background: rgba(225,29,72,0.12); color: #E11D48;">${pList.length} ${pList.length === 1 ? 'reading' : 'readings'}</span>
-            </div>
-            <svg viewBox="0 0 ${W} ${H}" class="w-full h-[140px] overflow-visible">
-              <text x="${W - 4}" y="${(pY(yMax) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--muted)">${yMax}</text>
-              <text x="${W - 4}" y="${(pY(Math.round((yMin + yMax)/2)) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--muted)">${Math.round((yMin + yMax)/2)}</text>
-              <text x="${W - 4}" y="${(pY(yMin) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--muted)">${yMin}</text>
-              ${pPts.length > 1 ? `<path d="${pd}" fill="none" stroke="#E11D48" stroke-width="3" stroke-linecap="round"/>` : ''}
-              ${pPts.map(pt => `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="4.5" fill="#E11D48" stroke="var(--card-solid)" stroke-width="2"/>`).join('')}
-            </svg>
-          </div>`;
-      })()}
     </div>`;
 }
 
